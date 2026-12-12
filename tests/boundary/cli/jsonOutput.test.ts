@@ -118,7 +118,7 @@ const serveLoggedFixture = async <Value>(
   argv: string[],
   value: Value,
   expectedExitCode?: number,
-  isFailure?: (value: Value) => boolean,
+  isFailure?: (value: Value) => boolean | "failed-report",
 ) => {
   const { output, readText } = capturedResultOutput(
     argv,
@@ -376,12 +376,12 @@ describe("CLI result output surface", () => {
         remediation: "Check the package manager, then retry.",
         details: { stage: "install" },
       },
-      isFailure: () => true,
+      isFailure: (): true => true,
     },
     {
       name: "unhealthy doctor result",
       value: { healthy: false, checks: [{ name: "provider", ok: false }] },
-      isFailure: undefined,
+      isFailure: (): "failed-report" => "failed-report",
     },
   ])("preserves $name as a full-output error payload", async (scenario) => {
     const text = await serveLoggedFixture(
@@ -445,6 +445,7 @@ it.each([
           checks: [{ name: "provider", ok: false, detail: "x".repeat(400) }],
         },
         1,
+        () => "failed-report",
       )
     ).trim();
     // The selection replaces the report; its detail reaches output only when
@@ -456,6 +457,15 @@ it.each([
     else expect(JSON.parse(text)).toMatchObject(expected);
   },
 );
+
+it("keeps a plain health field in successful report data", async () => {
+  const report = { healthy: false, details: "independent observation" };
+  const rendered = await serveLoggedFixture(
+    ["fixture", "--json", "--full-output"],
+    report,
+  );
+  expect(JSON.parse(rendered)).toMatchObject({ ok: true, data: report });
+});
 
 describe("full-output token windows", () => {
   it("preserves token-window metadata when truncating a TOON failure", async () => {

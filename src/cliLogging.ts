@@ -70,8 +70,6 @@ const inferCliOperationFailure = (
 ): CliOperationFailure | undefined => {
   const projection = projectCliOperationFailure(value);
   if (projection !== undefined) return canonicalFailure(projection);
-  if (isRecord(value) && value.healthy === false)
-    return { payload: value, completedReport: true };
   return undefined;
 };
 
@@ -110,9 +108,14 @@ export const rebindLoggedCliFailure = (
 ): void => {
   if (previous === next || !isRecord(previous) || !isRecord(next)) return;
   if (!loggedFailures.has(previous)) return;
+  const failure = loggedFailures.get(previous);
   loggedFailures.set(
     next,
-    inferCliOperationFailure(next) ?? loggedFailures.get(previous),
+    failure?.completedReport === true
+      ? { payload: next, completedReport: true }
+      : failure === undefined
+        ? undefined
+        : (inferCliOperationFailure(next) ?? failure),
   );
 };
 
@@ -121,18 +124,21 @@ export const logCliCommand = async <Value>(
   logger: Logger,
   command: string,
   execute: () => Promise<Value>,
-  isCommandFailure?: (value: Value) => boolean,
+  classify?: (value: Value) => boolean | "failed-report",
 ): Promise<Value | AnalysisErrorProjection> => {
   const startedAt = performance.now();
   try {
     const value = await execute();
-    const inferredFailure = inferCliOperationFailure(value);
-    const failed = isCommandFailure?.(value) ?? inferredFailure !== undefined;
-    if (isRecord(value))
-      loggedFailures.set(
-        value,
-        failed ? (inferredFailure ?? { payload: value }) : undefined,
-      );
+    const verdict = classify?.(value);
+    const failure: CliOperationFailure | undefined =
+      verdict === "failed-report"
+        ? { payload: value, completedReport: true }
+        : verdict === false
+          ? undefined
+          : (inferCliOperationFailure(value) ??
+            (verdict === true ? { payload: value } : undefined));
+    const failed = failure !== undefined;
+    if (isRecord(value)) loggedFailures.set(value, failure);
     logger[failed ? "error" : "info"](
       {
         command,

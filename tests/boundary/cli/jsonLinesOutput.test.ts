@@ -371,11 +371,21 @@ describe("JSON Lines counting and transport", () => {
         ...(full ? ["--full-output"] : []),
       ]);
       const failure = {
-        healthy: false,
-        checks: [{ ok: false, name: "source" }],
+        status: "failed",
         diagnostics: { path: "/caller/path" },
       };
-      await stream.output.write(failure, metadata);
+      const previousExitCode = process.exitCode;
+      try {
+        const classified = await logCliCommand(
+          silentLogger,
+          "fixture",
+          async () => failure,
+          () => true,
+        );
+        await stream.output.write(classified, metadata);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
       expect(lines(stream.text())).toEqual([
         jsonLinesErrorRecord(
           full
