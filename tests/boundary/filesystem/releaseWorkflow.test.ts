@@ -143,8 +143,9 @@ it("keeps main pushes proposal-only and gates merged-release automation", async 
     "fetch-depth": 0,
     "persist-credentials": false,
   });
-  expect(proposal.steps[0]?.run).toContain("rea:release-notes-finalized");
-  expect(proposal.steps[0]?.run).toContain("--paginate");
+  const editorial = proposal.steps.findIndex((step) => step.id === "editorial");
+  expect(editorial).toBeGreaterThanOrEqual(0);
+  expect(proposal.steps.indexOf(controller!)).toBeGreaterThan(editorial);
   const merged = workflow.jobs["merged-release"];
   expect(merged.if).toContain("github.event.pull_request.merged == true");
   expect(merged.if).toContain("github.repository");
@@ -177,6 +178,48 @@ function editorialPage(nodes: unknown[], hasNextPage = false) {
   };
 }
 
+const runEditorialCheck = async (pages: unknown[], githubStatus = 0) => {
+  const { steps } = (await readReleaseWorkflow()).jobs["release-proposal"];
+  const editorial = z
+    .string()
+    .parse(steps.find(({ id }) => id === "editorial")?.run);
+  const directory = await createTestTempDirectory("rea-release-editorial-");
+  const output = join(directory, "output");
+  const summary = join(directory, "summary");
+  const args = join(directory, "args");
+  await writeFile(output, "");
+  await writeFile(summary, "");
+  await writeFile(join(directory, "pages"), JSON.stringify(pages));
+  await writeFile(
+    join(directory, "gh"),
+    `#!/bin/sh\nprintf "%s\n" "$@" > "$GH_ARGS"\ncat "$GH_PAGES"\nexit ${githubStatus}\n`,
+    { mode: 0o755 },
+  );
+  const code = await execFileAsync(
+    "bash",
+    ["-e", "-o", "pipefail", "-c", editorial],
+    {
+      env: {
+        ...process.env,
+        PATH: `${directory}${delimiter}${process.env.PATH ?? ""}`,
+        GH_REPO: "fixture/rea",
+        GH_ARGS: args,
+        GH_PAGES: join(directory, "pages"),
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    },
+  ).then(
+    () => 0,
+    (error: unknown) =>
+      z.object({ code: z.number().int().positive() }).parse(error).code,
+  );
+  const [request, writtenOutput, writtenSummary] = await Promise.all(
+    [args, output, summary].map((path) => readFile(path, "utf8")),
+  );
+  return { code, request, output: writtenOutput, summary: writtenSummary };
+};
+
 it.each([
   {
     name: "finalized release",
@@ -204,35 +247,8 @@ it.each([
     frozen: true,
   },
 ])("preserves the proposal freeze for $name", async ({ pages, frozen }) => {
-  const step = (await readReleaseWorkflow()).jobs["release-proposal"].steps[0];
-  const directory = await createTestTempDirectory("rea-release-editorial-");
-  const output = join(directory, "output");
-  const summary = join(directory, "summary");
-  const args = join(directory, "args");
-  await writeFile(output, "");
-  await writeFile(summary, "");
-  await writeFile(join(directory, "pages"), JSON.stringify(pages));
-  await writeFile(
-    join(directory, "gh"),
-    '#!/bin/sh\nprintf "%s\n" "$@" > "$GH_ARGS"\ncat "$GH_PAGES"\n',
-    { mode: 0o755 },
-  );
-  await execFileAsync(
-    "bash",
-    ["-e", "-o", "pipefail", "-c", z.string().parse(step?.run)],
-    {
-      env: {
-        ...process.env,
-        PATH: `${directory}${delimiter}${process.env.PATH ?? ""}`,
-        GH_REPO: "fixture/rea",
-        GH_ARGS: args,
-        GH_PAGES: join(directory, "pages"),
-        GITHUB_OUTPUT: output,
-        GITHUB_STEP_SUMMARY: summary,
-      },
-    },
-  );
-  const request = await readFile(args, "utf8");
+  const { code, request, output, summary } = await runEditorialCheck(pages);
+  expect(code).toBe(0);
   expect(request).toContain("api\ngraphql\n--paginate\n--slurp");
   expect(request).toContain("owner=fixture");
   expect(request).toContain("name=rea");
@@ -240,8 +256,8 @@ it.each([
     'states:OPEN,baseRefName:"main",labels:["rea:release-notes-finalized"]',
   );
   expect(request).toContain("after:$endCursor");
-  expect(await readFile(output, "utf8")).toBe(frozen ? "frozen=true\n" : "");
-  expect(await readFile(summary, "utf8")).toBe(
+  expect(output).toBe(frozen ? "frozen=true\n" : "");
+  expect(summary).toBe(
     frozen
       ? "Finalized release notes on PR 1399; automatic proposal refresh is paused.\n"
       : "",
@@ -289,47 +305,16 @@ it.each([
     status: 0,
   },
   {
-    name: "incomplete pagination",
-    pages: [editorialPage([], true)],
+    name: "a finalized release on an incomplete set of pages",
+    pages: [editorialPage([finalizedRelease], true)],
     status: 0,
   },
   { name: "empty response", pages: [], status: 0 },
 ])("fails closed before release-please on $name", async ({ pages, status }) => {
-  const step = (await readReleaseWorkflow()).jobs["release-proposal"].steps[0];
-  const directory = await createTestTempDirectory(
-    "rea-release-editorial-error-",
-  );
-  const output = join(directory, "output");
-  await writeFile(output, "");
-  await writeFile(join(directory, "pages"), JSON.stringify(pages));
-  await writeFile(
-    join(directory, "gh"),
-    `#!/bin/sh\ncat "$GH_PAGES"\nexit ${status}\n`,
-    { mode: 0o755 },
-  );
-  await expect(
-    execFileAsync(
-      "bash",
-      [
-        "-e",
-        "-o",
-        "pipefail",
-        "-c",
-        `${z.string().parse(step?.run)}\nprintf 'action-ran\n' >> "$GITHUB_OUTPUT"`,
-      ],
-      {
-        env: {
-          ...process.env,
-          PATH: `${directory}${delimiter}${process.env.PATH ?? ""}`,
-          GH_REPO: "fixture/rea",
-          GH_PAGES: join(directory, "pages"),
-          GITHUB_OUTPUT: output,
-          GITHUB_STEP_SUMMARY: join(directory, "summary"),
-        },
-      },
-    ),
-  ).rejects.toMatchObject({ code: expect.any(Number) });
-  expect(await readFile(output, "utf8")).toBe("");
+  const result = await runEditorialCheck(pages, status);
+  expect(result.code).toBeGreaterThan(0);
+  expect(result.output).toBe("");
+  expect(result.summary).toBe("");
 });
 
 it("validates the reviewed merge before creating its release", async () => {
