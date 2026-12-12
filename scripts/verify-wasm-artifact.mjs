@@ -11,7 +11,6 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseEvidence } from "../dist/domain/evidence.js";
 import {
@@ -20,6 +19,7 @@ import {
   mcpTextValue,
   requireMcpToolError,
 } from "./lib/mcp-verifier-results.mjs";
+import { createOwnedMcpStdioTransport } from "./lib/owned-mcp-stdio.mjs";
 import { closeVerifierResources } from "./lib/verifier-cleanup.mjs";
 import { onceConfirmed, VerifierFixture } from "./lib/verifier-fixture.mjs";
 import { createVerifierRun, completeVerifierRun } from "./lib/verifier-run.mjs";
@@ -106,17 +106,7 @@ const client = completeEvidenceClient(
 );
 const callTool = (request) =>
   client.callTool(request, { timeout: WABT_OPERATION_TIMEOUT_MS });
-const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: [entrypoint, "mcp"],
-  env: {
-    ...environment,
-    TMPDIR: childTempRoot,
-    TMP: childTempRoot,
-    TEMP: childTempRoot,
-  },
-  stderr: "pipe",
-});
+let transport;
 let cases = 0;
 const failures = [];
 try {
@@ -125,6 +115,17 @@ try {
       (await tool(name, ["--version"], root.path)).stdout.trim(),
       "1.0.42",
     );
+  transport = await createOwnedMcpStdioTransport({
+    command: process.execPath,
+    args: [entrypoint, "mcp"],
+    env: {
+      ...environment,
+      TMPDIR: childTempRoot,
+      TMP: childTempRoot,
+      TEMP: childTempRoot,
+    },
+    stderr: "pipe",
+  });
   await client.connect(transport);
   const advertised = (await client.listTools()).tools.find(
     ({ name }) => name === "inspect_wasm_artifact",
@@ -626,7 +627,7 @@ try {
 // only after the client and transport close. The two roots are otherwise
 // independent; a leaked provider workspace keeps the child temp root.
 const closeClient = onceConfirmed(() => client.close());
-const closeTransport = onceConfirmed(() => transport.close());
+const closeTransport = onceConfirmed(() => transport?.close());
 for (const fixture of [childTemp, root]) {
   fixture.releaseAfter(closeClient);
   fixture.releaseAfter(closeTransport);
